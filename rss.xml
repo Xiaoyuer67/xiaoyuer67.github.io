@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<?xml-stylesheet href="/feeds/rss-style.xsl" type="text/xsl"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+    <channel>
+        <title>许泽宇</title>
+        <link>https://xiaoyuer67.github.io/</link>
+        <description>许泽宇的个人博客，记录 Agent Runtime、AI 应用后端与工程实践。</description>
+        <lastBuildDate>Sat, 05 Dec 2026 13:16:21 GMT</lastBuildDate>
+        <docs>https://validator.w3.org/feed/docs/rss2.html</docs>
+        <generator>Astro-Theme-Retypeset with Feed for Node.js</generator>
+        <language>zh</language>
+        <copyright>Copyright © 2026 许泽宇</copyright>
+        <atom:link href="https://xiaoyuer67.github.io/rss.xml" rel="self" type="application/rss+xml"/>
+    </channel>
+</rss>

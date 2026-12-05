@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<?xml-stylesheet href="/feeds/atom-style.xsl" type="text/xsl"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+    <id>https://xiaoyuer67.github.io/</id>
+    <title>许泽宇</title>
+    <updated>2026-12-05T13:16:21.742Z</updated>
+    <generator>Astro-Theme-Retypeset with Feed for Node.js</generator>
+    <author>
+        <name>许泽宇</name>
+        <uri>https://xiaoyuer67.github.io/</uri>
+    </author>
+    <link rel="alternate" href="https://xiaoyuer67.github.io/"/>
+    <link rel="self" href="https://xiaoyuer67.github.io/atom.xml"/>
+    <subtitle>许泽宇的个人博客，记录 Agent Runtime、AI 应用后端与工程实践。</subtitle>
+    <rights>Copyright © 2026 许泽宇</rights>
+</feed>

@@ -1,15 +1,85 @@
 <?xml version="1.0" encoding="utf-8"?>
 <?xml-stylesheet href="/feeds/rss-style.xsl" type="text/xsl"?>
-<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:atom="http://www.w3.org/2005/Atom">
     <channel>
         <title>许泽宇</title>
         <link>https://xiaoyuer67.github.io/</link>
         <description>许泽宇的个人博客，记录 Agent Runtime、AI 应用后端与工程实践。</description>
-        <lastBuildDate>Sat, 05 Dec 2026 13:16:21 GMT</lastBuildDate>
+        <lastBuildDate>Sat, 05 Dec 2026 13:22:03 GMT</lastBuildDate>
         <docs>https://validator.w3.org/feed/docs/rss2.html</docs>
         <generator>Astro-Theme-Retypeset with Feed for Node.js</generator>
         <language>zh</language>
         <copyright>Copyright © 2026 许泽宇</copyright>
         <atom:link href="https://xiaoyuer67.github.io/rss.xml" rel="self" type="application/rss+xml"/>
+        <item>
+            <title><![CDATA[无状态 Codex：如何在 FaaS 上接续多轮会话]]></title>
+            <link>https://xiaoyuer67.github.io/posts/stateless-codex/</link>
+            <guid isPermaLink="false">https://xiaoyuer67.github.io/posts/stateless-codex/</guid>
+            <pubDate>Sat, 05 Dec 2026 00:00:00 GMT</pubDate>
+            <description><![CDATA[用一次指标追问拆解 Codex 的线程恢复：网关复用存活实例，实例回收后，新沙箱挂载 NAS 上的 rollout，接续同一条对话。]]></description>
+            <content:encoded><![CDATA[<p>假设用户问：「查一下近三天 XX 指标的波动。」Agent 调用查询工具后回答：「近三天 XX 指标下降了 8%。」过了一会儿，用户追问：「为什么下降？帮我下钻根因。」</p>
+<p>处理第一轮的 FaaS 实例已经被回收。新实例收到的请求里，用户只说了「为什么下降？」要回答这句话，它先得找回三个信息：哪个指标、哪三天、上一轮查到了什么。</p>
+<h2>本机 Codex 为什么能接着聊？</h2>
+<p>在本机退出 Codex，再执行 <code>codex resume</code>，新进程仍能打开保存过的对话。因为会话记录留在本地磁盘上，退出进程不会把它一起清掉。</p>
+<p>Codex 把恢复对话所需的记录保存在 <strong>rollout</strong> 文件中。新进程读取已有 rollout，据此重建上下文。</p>
+<h3>Rollout：记录、索引与回放</h3>
+<p>本地 rollout 通常位于 <code>$CODEX_HOME/sessions/YYYY/MM/DD/</code>，按日期分目录，不按工作目录分。文件采用 JSONL 格式：同一个线程可以把后续回合追加到同一份文件，每行是一条带时间戳和类型的记录。</p>
+<ol>
+<li><strong>运行时产生记录。</strong> 用户输入、模型输出、工具调用、工具返回和回合边界在执行期间产生。<a href="https://github.com/openai/codex/blob/main/codex-rs/rollout/src/policy.rs">持久化策略</a>会筛掉部分实时事件，并可能截断较大的工具输出，不能用 rollout 还原完整的执行现场。</li>
+<li><strong>rollout 保存恢复依据。</strong> <code>session_meta</code> 描述线程，<code>turn_context</code> 记录回合上下文；<code>response_item</code> 可以保存消息、工具调用或工具返回，<code>event_msg</code> 可以保存回合边界等事件，<code>compacted</code> 则记录上下文压缩。客户端看到的消息或工具调用、实时通知和 JSONL 的一行并不一一对应。</li>
+<li><strong>SQLite 索引加速查询。</strong> 线程 ID、rollout 路径和更新时间等元数据可以通过索引查询，避免每次列出线程时遍历历史文件。Codex <a href="https://github.com/openai/codex/blob/main/codex-rs/rollout/src/state_db.rs">可以从 rollout 回填线程元数据</a>，但这只说明线程索引可以回填，不代表 SQLite 里的其他状态也都能重建。</li>
+</ol>
+<blockquote>
+<p><strong>知识补充：SQLite 为什么适合做本地索引？</strong></p>
+<p>MySQL 和 PostgreSQL 通常由独立的服务进程接收 SQL、执行并返回结果。SQLite 则是链接到应用里的 C 库：调用 <code>sqlite3_open()</code> 打开数据库后，SQL 就在应用进程内执行，不用把查询发给另一个进程，也不用单独部署数据库服务。库里有哪些表、索引、触发器，都存在数据库主文件里；启用 WAL 后，运行期间还可能看到 <code>-wal</code> 和 <code>-shm</code> 文件。</p>
+<p>以按线程 ID 查 <code>rollout_path</code> 为例。SQLite 先选查询计划，再执行编译好的 SQL 字节码。对常见的 <code>rowid</code> 表，表的 B-tree 按 <code>rowid</code> 存整行，二级索引的 B-tree 存索引列和对应的 <code>rowid</code>。如果索引里只有线程 ID，查到 <code>rowid</code> 后还要回表取路径；如果索引已包含查询需要的列，就不用回表。树上的数据按页存取，Pager 负责缓存页、协调锁和事务，再通过 VFS 把文件读写交给操作系统。详见 <a href="https://www.sqlite.org/arch.html">SQLite 架构</a>和<a href="https://www.sqlite.org/queryplanner.html#lookup_by_index">查询规划</a>。</p>
+<p><strong>「轻量」不等于没有锁。</strong> 多个连接可以打开同一个库，但同一时间只能有一个写事务，改不同的表也一样。<a href="https://www.sqlite.org/isolation.html">回滚日志模式</a>先记下原页，写回主文件时需要独占访问；<a href="https://www.sqlite.org/wal.html">WAL 模式</a>把新页先追加到日志，读者通常可以继续读自己的快照，已提交的页再由 checkpoint 写回主文件。<code>busy_timeout</code> 能让部分锁冲突先等一等，短事务能缩短占锁时间，两者都不会增加写入并发。</p>
+<p>对 Codex 来说，需要的是本地按 ID 定位 rollout、按更新时间列出线程。SQLite 提供了索引、排序和事务，不用每次扫描 JSONL，也不用为本地 CLI 再部署一个数据库服务。这里的 SQLite WAL 是数据库事务日志，和用于恢复线程的 rollout 不是同一份记录。</p>
+</blockquote>
+<p><strong>写入时</strong>，运行时把记录放入队列，<a href="https://github.com/openai/codex/blob/main/codex-rs/rollout/src/recorder.rs">后台写任务</a>按顺序追加。入队成功不等于写入完成；<code>flush</code> 用来等待写任务处理完此前的写入。判断这轮能否换实例接续，不能只看前端是不是已经显示了回复。</p>
+<p><strong>恢复时</strong>，Codex 按记录类型<a href="https://github.com/openai/codex/blob/main/codex-rs/core/src/session/rollout_reconstruction.rs">重建线程上下文</a>。满足条件时，它从 <code>compacted</code> 保存的替代历史开始，再处理后续记录。压缩改变的是恢复时采用的上下文，不要求删除文件里的旧记录；回放也不会重新执行记下来的工具调用。</p>
+<h2>FaaS 下，优先复用实例，不把会话绑死在实例上</h2>
+<p>把 Codex 放进 FaaS 后，变的是文件的可见范围：<strong>下一轮即使路由到新实例，也要能读到旧实例留下的线程记录。</strong> 只要原实例仍然可用、并且仍在承载这条会话，Harness 外部的网关就可以按 <code>session_id</code> 继续把请求转发过去。原实例被回收后，网关负责重新调度，恢复线程则由新沙箱里的 Harness 完成。</p>
+<blockquote>
+<p><strong>术语补充</strong>：<a href="https://developers.openai.com/codex/app-server/">Codex App Server</a> 用 <strong>Thread → Turn → Item</strong> 组织交互。</p>
+<ul>
+<li><strong>Session（路由会话）</strong>：前端请求携带 <code>session_id</code>，网关用它找到当前承载这段对话的 Agent 实例。实例回收后，<code>session_id</code> 不变，网关会把请求路由到新实例。</li>
+<li><strong>Thread（Codex 线程）</strong>：Codex 用来延续对话的对象。换实例时，Harness 恢复的是原来的 Thread。</li>
+<li><strong>Turn（回合）</strong>：「查波动」和「下钻根因」是同一个 Thread 中的两个 Turn，每轮都可能包含多次模型请求或工具交互。</li>
+<li><strong>Item（回合内的单元）</strong>：用户输入、一次工具调用或最终回复。同一条回复的多个流式增量可以归到同一个 Item。</li>
+</ul>
+</blockquote>
+<pre><code>flowchart TD
+    Q["用户发起下一轮追问"] --&gt; G["网关 · 按 session_id 路由"]
+    G &lt;--&gt;|查询与更新| R[("实例路由表")]
+
+    subgraph F["FaaS 执行环境 · Agent-in-Sandbox"]
+      H["存活沙箱 · 复用 Codex"]
+      C["新沙箱 · Harness 恢复线程"]
+    end
+
+    G --&gt;|热路径：实例仍承载会话| H
+    G --&gt;|冷路径：实例已回收| C
+    H --&gt;|保存线程记录| N[("NAS · Codex rollout")]
+    C &lt;--&gt;|挂载并读写| N
+    H -.-&gt; O[("应用侧 · 消息与产物引用")]
+    C -.-&gt; O
+</code></pre>
+<p>虚线表示建议单独管理的应用侧数据。页面需要的是可展示的消息和产物引用，Codex 需要的是线程恢复记录。两类数据可以放在同一种存储里，但打开历史页面不必启动 Codex。</p>
+<h3>为什么把 Agent 放进沙箱？</h3>
+<p>这里采用 <strong>Agent-in-Sandbox</strong>：Codex 的 Harness 和命令执行环境都在沙箱里。网关在外面负责路由整轮请求；进了沙箱，Codex 仍像在本机一样，通过文件系统读取工作目录和 rollout，不用把每一次文件读写或命令执行改造成远程调用。</p>
+<p>这么做的好处是，换实例时可以<strong>分别重建运行环境、恢复线程历史</strong>。新沙箱用相同版本的镜像和启动配置重建环境，挂载 NAS 后再启动 Codex，让它用原有机制读取 rollout、恢复线程。上一轮只留在沙箱本地的工作文件，不会跟着 rollout 一起回来，需要另行保存。</p>
+<p>另一种做法是 <strong>Agent-call-Sandbox</strong>，也叫 <a href="https://www.langchain.com/blog/the-two-patterns-by-which-agents-connect-sandboxes">Sandbox as Tool</a>：Harness 和会话状态留在沙箱外，只在运行命令或操作工作区时调用沙箱 API。这样只替换沙箱时，不必重启 Harness；代价是要把依赖本地文件系统的操作接到远程执行接口上。对这里的 FaaS 适配来说，目标是尽量保留现有 Codex 镜像及其文件读写方式，所以选择把 Agent 和执行环境一起拉起，再从外部存储接回线程。</p>
+<h2>冷路径：把 Codex 找得回的状态留下来</h2>
+<p>冷路径采用的是<strong>在新沙箱中直接挂载 NAS 上的 Codex rollout</strong>。新进程仍按文件方式读取原有记录，接入层不用根据产品页面上的问答重拼上下文。</p>
+<ol>
+<li><strong>定位记录。</strong> Harness 根据业务会话找到对应的 Codex Thread。线程 ID 能标识要恢复的对象，但替代不了 NAS 上的记录本身。</li>
+<li><strong>恢复线程，再开始新回合。</strong> 公开的 <a href="https://developers.openai.com/codex/app-server/">Codex App Server</a> 用 <code>thread/resume</code> 和 <code>turn/start</code> 区分这两个动作。</li>
+<li><strong>根据已有结论继续查。</strong> 如果恢复出的上下文保留了指标、时间范围和下降 8% 的结论，Codex 就能用这些信息理解追问。接下来要查分渠道或分时段的明细，那是新一轮的工具调用。</li>
+</ol>
+<p>NAS 上保存的是 Codex 用来恢复线程的 rollout。SQLite 是另一项部署选择：如果多个实例还需要共享 Codex 的会话索引和其他持久状态，可以把数据库也放到 NAS，但要先验证跨主机文件锁，并配置<a href="https://learn.chatgpt.com/codex/environments/network-file-systems">适用于 NFS 的日志模式</a>。</p>
+]]></content:encoded>
+            <author>许泽宇</author>
+        </item>
     </channel>
 </rss>

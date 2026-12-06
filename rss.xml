@@ -5,12 +5,95 @@
         <title>许泽宇</title>
         <link>https://xiaoyuer67.github.io/</link>
         <description>许泽宇的个人博客，记录 Agent Runtime、AI 应用后端与工程实践。</description>
-        <lastBuildDate>Sat, 05 Dec 2026 17:18:55 GMT</lastBuildDate>
+        <lastBuildDate>Sun, 06 Dec 2026 12:25:02 GMT</lastBuildDate>
         <docs>https://validator.w3.org/feed/docs/rss2.html</docs>
         <generator>Astro-Theme-Retypeset with Feed for Node.js</generator>
         <language>zh</language>
         <copyright>Copyright © 2026 许泽宇</copyright>
         <atom:link href="https://xiaoyuer67.github.io/rss.xml" rel="self" type="application/rss+xml"/>
+        <item>
+            <title><![CDATA[Agent 调用内部 CLI，怎么用对用户的权限？]]></title>
+            <link>https://xiaoyuer67.github.io/posts/agent-cli-authorization/</link>
+            <guid isPermaLink="false">https://xiaoyuer67.github.io/posts/agent-cli-authorization/</guid>
+            <pubDate>Sun, 06 Dec 2026 00:00:00 GMT</pubDate>
+            <description><![CDATA[从同一 Thread 里换人追问说起，讲清按用户缓存 JWT、隔离模型与凭证，以及没有内置鉴权的 CLI 怎么加一道执行门禁。]]></description>
+            <content:encoded><![CDATA[<p>用户A在群里问 Agent：「XX 指标为什么跌了？」用户B接着追问：「查一下这个指标的后台日志」。Agent 命中排查 Skill，准备调用 CLI 查询该指标对应的内部日志和缓存。但这条指令需要鉴权，不是每个用户都能执行。</p>
+<p>如果两人共用一个 Thread，而 Agent 已经缓存了用户A的令牌，用户B追问时，该用谁的身份发起查询？</p>
+<h2>用当前提问人的身份调用 CLI</h2>
+<p>入口网关把 <code>threadId</code> 和经核验的本轮 <code>userId</code> 一起交给沙箱里的 Agent Harness。<code>threadId</code> 用来找回指标和时间范围，<code>userId</code> 用来确定这次代表谁执行。用户B追问时可以沿用用户A的问题背景，但不能沿用用户A的凭证。<strong>会话可以延续，身份不能继承。</strong></p>
+<p>模型根据 Skill 提出要调用的 CLI 和参数，Harness 根据这条指令的配置选择执行路径：CLI 自带鉴权，就带上本轮用户的 JWT；CLI 不带鉴权、但这条指令需要保护，就在启动前先走业务鉴权 SDK。两条路径的区别在于谁决定放行，不是给所有调用都加一次 JWT 校验。</p>
+<pre><code>flowchart TD
+    C["Client 接入服务"] &lt;--&gt;|ACP · 本轮请求与凭证上下文| I["Connector · 入口"]
+    I --&gt;|Thread ID + 已核验的 userId + 可选 JWT| H
+    subgraph S["Sandbox"]
+        H["Agent Harness"]
+        M["LLM"]
+        J[("Thread 内 JWT Map&lt;br/&gt;userId → JWT")]
+        H --&gt;|Skill + 凭证占位符| M
+        M --&gt;|CLI 与参数| H
+    end
+    H --&gt; D{"指令走哪条鉴权路径？"}
+    D --&gt;|CLI 自带鉴权| N["准备本轮用户的 JWT"]
+    H --&gt;|有可用 JWT 时按 userId 写入| J
+    J --&gt;|执行时只查本轮用户的条目| N
+    C &lt;--&gt;|每轮进入时查本轮用户的令牌| V[("Vault · 用户令牌缓存")]
+    V &lt;--&gt;|用户授权后换发| P["令牌换发服务"]
+    N --&gt;|执行时注入 JWT| X["CLI 执行链路"]
+    D --&gt;|CLI 无鉴权，但指令需要保护| A["业务 SDK&lt;br/&gt;身份属性 × 指令规则"]
+    A --&gt;|放行| X
+    A --&gt;|拒绝| R["不启动 CLI"]
+    X --&gt; E["Connector · 出口"]
+    E --&gt; B["内部日志 / 缓存后台"]
+</code></pre>
+<h2>请求进入时预取 JWT，执行 CLI 时直接用</h2>
+<p>每轮请求发往 Connector 之前，Client 接入服务先确认发起人的身份，再按该用户的 <code>userId</code> 从 Vault 查询是否有可用的 JWT。查到令牌后，Client 将它随本轮请求交给 Connector，由 Connector 连同本轮用户身份一并转交给 Harness。即使请求落到新沙箱，Harness 也能用这枚 JWT 写入当前 Thread 的 <code>JWT Map</code>。需要执行 CLI 时，按本轮用户的 <code>userId</code> 取出令牌，不必再向 Client 请求凭证。</p>
+<p><strong>预取是查缓存，不是让每轮都重新授权。</strong> Vault 未命中时，请求可以先不带 JWT 进入 Harness。普通对话和只走业务 SDK 的指令不受影响；如果这轮最后确实要调用依赖 JWT 的 CLI，而 Harness 也没有本轮用户的可用令牌，就不启动 CLI，直接返回需要授权，不让执行实例挂起等待。</p>
+<pre><code>sequenceDiagram
+    participant C as Client
+    participant I as Connector 入口
+    participant H as Agent Harness
+    participant V as 取身份程序 / Vault
+    participant A as 业务 SDK
+    participant X as CLI / 出口链路
+
+    Note over C: 收到用户B的追问，确认本轮用户
+    C-&gt;&gt;V: 按 userId 预查 Vault
+    V--&gt;&gt;C: 返回可用 JWT，或未命中
+    C-&gt;&gt;I: 发出本轮请求，命中时携带凭证上下文
+    I-&gt;&gt;H: 交付 Thread、本轮身份和可选 JWT
+    opt 本轮带来可用 JWT
+        H-&gt;&gt;H: 写入 JWT Map 中用户B的条目
+    end
+    H-&gt;&gt;H: 命中 Skill，选中受保护的 CLI
+    alt CLI 自带鉴权
+        H-&gt;&gt;H: 只查用户B的 JWT
+        alt 有可用 JWT
+            H-&gt;&gt;X: 调用 CLI，执行链路注入 JWT
+            X--&gt;&gt;H: 返回查询结果或 CLI 权限错误
+        else 没有可用 JWT
+            H-&gt;&gt;H: 不启动 CLI，返回需要授权
+        end
+    else CLI 无鉴权，由业务 SDK 前置检查
+        H-&gt;&gt;A: 提交本轮用户与待执行指令
+        A-&gt;&gt;A: 获取身份属性，按组织和指令规则匹配
+        A--&gt;&gt;H: 返回放行或拒绝
+        opt 规则放行
+            H-&gt;&gt;X: 启动 CLI
+            X--&gt;&gt;H: 返回查询结果
+        end
+    end
+    H--&gt;&gt;I: 返回结果或失败原因
+    I--&gt;&gt;C: 返回本轮结果
+</code></pre>
+<h2>凭证占位符只在执行时替换</h2>
+<p>模型可以决定「查哪个服务、查什么时间范围」，不需要知道自己用的是哪一串 JWT。需要凭证参数时，Harness 给模型看的只有占位符。真正执行时，执行链路依据<strong>本轮已绑定的用户身份</strong>取出 JWT，再把它填到 CLI 需要的位置。占位符不是身份凭据，也不能用它指定另一个用户的令牌。</p>
+<h2>谁来决定这条 CLI 指令能不能执行？</h2>
+<p><strong>CLI 自带鉴权，就沿用原生校验。</strong> 用户B同意取身份，只是允许系统拿到代表自己的凭证。如果 CLI 判定用户B没有目标日志的读取权限，调用返回权限错误，Agent 拿不到日志。系统不应该换一枚权限更大的凭证重试。</p>
+<p><strong>CLI 没有鉴权，就在启动前加业务门禁。</strong> 业务 SDK 根据本轮用户从可信来源取得用户名和组织路径，按预先配置的解析规则拆出组织层级，再用正则匹配这条指令允许的人群。例如，一条日志查询指令可以只开放给某业务的后端开发，不因为产品同学也属于同一个业务就放行。这里的正则回答的是「已确认的这个人是否在允许范围内」，不是用来验证用户名真假的。规则不匹配时直接拒绝，CLI 不会启动；这道门禁要放在实际调用入口，不能只写进 Skill 里让模型记得检查。</p>
+<p>这套设计约束的是<strong>本轮能不能发起新的 CLI 查询</strong>。如果同一个 Thread 已经保存了上一轮查到的受限日志，后来的参与者能不能看到那些结果，仍要由会话和结果的访问规则处理。按用户隔离 JWT，并不会自动隔离历史数据。</p>
+]]></content:encoded>
+            <author>许泽宇</author>
+        </item>
         <item>
             <title><![CDATA[用 ACP 解耦 Agent 与客户端：从多端接入到远程交互]]></title>
             <link>https://xiaoyuer67.github.io/posts/agent-client-protocol/</link>
